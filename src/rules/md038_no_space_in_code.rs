@@ -290,6 +290,14 @@ impl Rule for MD038NoSpaceInCode {
 
             // Check if there are leading or trailing spaces
             if code_content != trimmed {
+                // CommonMark §6.1: space stripping applies only when the result is non-empty.
+                // A whitespace-only span like ` ` must be preserved verbatim; stripping it
+                // would produce `` which breaks Markdown syntax (no closing delimiter).
+                // https://spec.commonmark.org/0.31.2/#code-spans
+                if trimmed.is_empty() {
+                    continue;
+                }
+
                 // CommonMark behavior: if there is exactly ONE space at start AND ONE at end,
                 // and the content after trimming is non-empty, those spaces are stripped.
                 // We should NOT flag this case since the spaces are intentionally stripped.
@@ -1360,6 +1368,54 @@ Regular paragraph with `= this.file.name` Dataview.
             duration.as_millis() < 1000,
             "Performance test: Should process 200 Dataview expressions in <1s, took {duration:?}"
         );
+    }
+
+    /// Test that whitespace-only code spans are never flagged or modified.
+    ///
+    /// CommonMark spec §6.1 strips leading/trailing spaces only when the trimmed
+    /// result is non-empty. For a span containing only spaces the stripping rule
+    /// does not apply, so the span must be preserved verbatim. Reducing it to ``
+    /// would produce invalid Markdown (an unclosed backtick string).
+    ///
+    /// Ref: https://spec.commonmark.org/0.31.2/#code-spans
+    /// Ref: https://github.com/DavidAnson/markdownlint/issues/1481
+    #[test]
+    fn test_whitespace_only_code_span_not_flagged() {
+        let rule = MD038NoSpaceInCode::new();
+        let cases = ["` `", "`  `", "`   `"];
+        for case in &cases {
+            let ctx = crate::lint_context::LintContext::new(case, crate::config::MarkdownFlavor::Standard, None);
+            let result = rule.check(&ctx).unwrap();
+            assert!(
+                result.is_empty(),
+                "Whitespace-only code span must not be flagged: {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_whitespace_only_code_span_not_modified_by_fix() {
+        let rule = MD038NoSpaceInCode::new();
+        let cases = ["` `", "`  `", "`   `"];
+        for case in cases {
+            let ctx = crate::lint_context::LintContext::new(case, crate::config::MarkdownFlavor::Standard, None);
+            let fixed = rule.fix(&ctx).unwrap();
+            assert_eq!(fixed, case, "Whitespace-only code span must not be modified by fix: {case}");
+        }
+    }
+
+    #[test]
+    fn test_whitespace_only_code_span_in_context() {
+        let rule = MD038NoSpaceInCode::new();
+        // ` ` is a valid non-breaking separator used in documentation.
+        // It must survive both check and fix even when adjacent to flaggable spans.
+        let content = "Use ` ` as a separator and fix `bad ` here.";
+        let ctx = crate::lint_context::LintContext::new(content, crate::config::MarkdownFlavor::Standard, None);
+        let warnings = rule.check(&ctx).unwrap();
+        assert_eq!(warnings.len(), 1, "Only the trailing-space span should be flagged");
+        let fixed = rule.fix(&ctx).unwrap();
+        assert!(fixed.contains("` `"), "Whitespace-only span must be preserved after fix");
+        assert!(fixed.contains("`bad`"), "Trailing-space span must be fixed");
     }
 
     /// Test is_dataview_expression helper function directly
